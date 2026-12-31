@@ -56,5 +56,5 @@ npx tauri build
 | Variable | `SUPABASE_URL` | Supabase Project URL |
 | Variable | `SUPABASE_PUBLISHABLE_KEY` | publishable 키 |
 
-4. `package.json`의 `version`을 올리고 같은 번호의 태그를 올립니다(예: `v1.0.1`). GitHub이 Windows에서 시험·설치·실행을 확인한 뒤 Releases에 게시합니다.
+4. `package.json`과 `src-tauri/Cargo.toml`의 `version`, `RELEASE_NOTES.md`를 고쳐 main에 올립니다. Actions > release > **Run workflow**를 누르면 GitHub이 Windows에서 시험·설치·실행을 확인하고, 서버를 백업·업데이트한 뒤 새 버전을 공개합니다. `SUPABASE_DB_URL` Secret이 없으면 서버 업데이트는 건너뜁니다.
 5. 자동 업데이트가 켜진 첫 설치파일은 각 PC에서 한 번 직접 설치합니다. 이후에는 앱이 새 버전을 알려 줍니다.
