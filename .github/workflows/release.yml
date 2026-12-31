@@ -1,0 +1,78 @@
+# main에 올리면 시험만 하고, 태그(v1.2.1 등)를 올리면 서버 업데이트와 새 버전 공개까지 한다.
+name: release
+on:
+  push: { branches: [main], tags: ['v*'] }
+  workflow_dispatch:
+permissions: { contents: write }
+concurrency: { group: 'release-${{ github.ref }}' }
+jobs:
+  server-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres: { image: 'postgres:17', env: { POSTGRES_PASSWORD: postgres }, ports: ['5432:5432'], options: '--health-cmd pg_isready --health-interval 5s --health-retries 10' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm test
+  windows:
+    needs: server-test
+    runs-on: windows-latest
+    env:
+      VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      VITE_SUPABASE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/') && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - name: 빌드
+        shell: bash
+        env: { PUBKEY: '${{ vars.TAURI_UPDATER_PUBKEY }}' }
+        run: |
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then npx tauri build; exit; fi # 시험 빌드에는 서명 키를 쓰지 않는다
+          for v in PUBKEY TAURI_SIGNING_PRIVATE_KEY VITE_SUPABASE_URL VITE_SUPABASE_KEY; do test -n "${!v}" || { echo "::error::GitHub 설정에 값이 없습니다: $v"; exit 1; }; done
+          case "$VITE_SUPABASE_KEY" in sb_publishable_*|eyJ*) ;; *) echo "::error::SUPABASE_PUBLISHABLE_KEY에는 공개 키만 넣어야 합니다."; exit 1;; esac
+          node scripts/update-config.mjs "$GITHUB_REPOSITORY" "$PUBKEY" > update.json
+          npx tauri build --config update.json
+      - name: 설치·바로가기·실행 확인
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Start-Process $exe.FullName -ArgumentList '/S' -Wait
+          if (!(Test-Path "$([Environment]::GetFolderPath('Desktop'))\SANTAMIN MANAGER.lnk")) { throw '바탕화면 바로가기가 없습니다.' }
+          $p = Start-Process "$env:LOCALAPPDATA\SANTAMIN MANAGER\santamin-manager.exe" -PassThru; Start-Sleep 8
+          if ($p.HasExited) { throw '앱이 바로 종료되었습니다.' }
+          Stop-Process $p
+      - name: 게시할 파일 준비
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          mkdir out; cp src-tauri/target/release/bundle/nsis/*-setup.exe out/SANTAMIN-MANAGER-Setup.exe
+          node scripts/latest.mjs "$GITHUB_REPOSITORY" src-tauri/target/release/bundle/nsis out/latest.json
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/')
+        with: { name: release, path: out }
+  publish: # 서버를 먼저 바꾸고, 성공했을 때만 새 앱을 공개한다
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      DB: ${{ secrets.SUPABASE_DB_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: release, path: out }
+      - name: 버전 확인
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME" || { echo "::error::태그와 package.json 버전이 다릅니다."; exit 1; }
+      - name: 서버 백업과 업데이트
+        run: |
+          if [ -z "$DB" ]; then echo "::warning::SUPABASE_DB_URL이 없어 서버 업데이트를 건너뜁니다. 서버가 바뀐 버전이면 update.sql을 직접 실행하세요."; exit 0; fi
+          psql "$DB" -v ON_ERROR_STOP=1 -qAt -c "select app.backup('manual', '배포 전 자동 백업') is not null" >/dev/null
+          psql "$DB" -v ON_ERROR_STOP=1 -q -f supabase/update.sql
+      - name: 게시
+        run: gh release create "$GITHUB_REF_NAME" out/* --title "SANTAMIN MANAGER $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md
