@@ -21,6 +21,13 @@ jobs:
           if gh release view "$V" >/dev/null 2>&1; then echo "::error::$V 버전은 이미 공개되었습니다."; exit 1; fi
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
+      - name: 서버 주소와 키 확인
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          VITE_SUPABASE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+          DB: ${{ secrets.SUPABASE_DB_URL }}
+        run: node scripts/check-server.mjs
       - run: npm ci && npm test
   windows:
     needs: server-test
